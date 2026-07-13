@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hardware Verification Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --bg-color: #121212;
+            --surface-color: #1e1e1e;
+            --text-primary: #ffffff;
+            --text-secondary: #aaaaaa;
+            --accent: #bb86fc;
+            --success: #03dac6;
+            --error: #cf6679;
+        }
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: var(--bg-color);
+            color: var(--text-primary);
+            margin: 0;
+            padding: 2rem;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 2rem;
+        }
+        .card {
+            background-color: var(--surface-color);
+            padding: 1.5rem;
+            border-radius: 12px;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+        h1, h2 { margin-top: 0; }
+        
+        .header { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem; }
+        .header-right { display: flex; align-items: center; gap: 1rem; }
+        button {
+            background-color: var(--accent);
+            color: #000;
+            border: none;
+            padding: 0.75rem 1.5rem;
+            border-radius: 8px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        button:hover { opacity: 0.8; }
+        .engine-badge {
+            font-size: 0.75rem;
+            font-weight: bold;
+            padding: 0.3rem 0.75rem;
+            border-radius: 20px;
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+        }
+        .engine-python  { background: #2a2a4a; color: #88aaff; border: 1px solid #4466cc; }
+        .engine-iverilog { background: #1a3a1a; color: #44dd88; border: 1px solid #22aa55; }
+        
+        /* Intersection Viz */
+        .intersection {
+            display: grid;
+            grid-template-columns: 50px 50px 50px;
+            grid-template-rows: 50px 50px 50px;
+            gap: 10px;
+            justify-content: center;
+            margin: 2rem 0;
+        }
+        .light {
+            width: 40px; height: 40px; border-radius: 50%;
+            background-color: #333; margin: auto;
+            border: 2px solid #555;
+            transition: background-color 0.3s, box-shadow 0.3s;
+        }
+        .ns { grid-column: 2; }
+        .ns-top { grid-row: 1; }
+        .ns-bot { grid-row: 3; }
+        .ew { grid-row: 2; }
+        .ew-left { grid-column: 1; }
+        .ew-right { grid-column: 3; }
+        .center { grid-column: 2; grid-row: 2; background-color: #222; border-radius: 4px; }
+        
+        /* Coverage */
+        .progress-bar-container {
+            width: 100%; height: 24px; background-color: #333; border-radius: 12px; overflow: hidden; margin-top: 1rem;
+        }
+        .progress-bar {
+            height: 100%; background-color: var(--success); width: 0%; transition: width 0.5s ease-out;
+        }
+        
+        /* Logs */
+        .log-container {
+            height: 300px; overflow-y: auto; background-color: #000; padding: 1rem; border-radius: 8px; font-family: monospace;
+        }
+        .log-entry { margin-bottom: 0.5rem; border-bottom: 1px solid #222; padding-bottom: 0.25rem; }
+        .log-error { color: var(--error); }
+        .log-pass { color: var(--success); }
+        .log-state { color: #88ccff; }
+        
+        .stats { display: flex; gap: 2rem; margin-top: 1rem; }
+        .stat-box { background: #333; padding: 1rem; border-radius: 8px; flex: 1; text-align: center; }
+        .stat-value { font-size: 2rem; font-weight: bold; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>Hardware Verification Dashboard</h1>
+        <div class="header-right">
+            <span class="engine-badge engine-python" id="engine-badge">Engine: Python FSM</span>
+            <button id="run-btn" onclick="runSimulation()">&#9654; Run Simulation</button>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Live Intersection State</h2>
+        <div class="intersection">
+            <div class="light ns ns-top" id="ns1"></div>
+            <div class="light ew ew-left" id="ew1"></div>
+            <div class="center"></div>
+            <div class="light ew ew-right" id="ew2"></div>
+            <div class="light ns ns-bot" id="ns2"></div>
+        </div>
+        <div style="text-align: center; font-size: 1.2rem; font-weight: bold;" id="current-state-text">State: UNKNOWN</div>
+    </div>
+
+    <div class="card">
+        <h2>Verification Metrics</h2>
+        <div>Functional Coverage (<span id="cov-val">0</span>%)</div>
+        <div class="progress-bar-container">
+            <div class="progress-bar" id="cov-bar"></div>
+        </div>
+        
+        <div class="stats">
+            <div class="stat-box">
+                <div>Assertions Passed</div>
+                <div class="stat-value" id="pass-count" style="color: var(--success)">0</div>
+            </div>
+            <div class="stat-box">
+                <div>Assertions Failed</div>
+                <div class="stat-value" id="fail-count" style="color: var(--error)">0</div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card" style="grid-column: 1 / -1;">
+        <h2>Event Log</h2>
+        <div class="log-container" id="log-container">
+            <!-- Logs go here -->
+        </div>
+    </div>
+
+    <script>
+        // Check engine on load
+        fetch('/status').then(r => r.json()).then(data => {
+            const badge = document.getElementById('engine-badge');
+            if (data.engine === 'iverilog') {
+                badge.textContent = 'Engine: Icarus Verilog';
+                badge.className = 'engine-badge engine-iverilog';
+            } else {
+                badge.textContent = 'Engine: Python FSM';
+                badge.className = 'engine-badge engine-python';
+            }
+        }).catch(() => {});
+
+        function updateLights(state) {
+            const ns1 = document.getElementById('ns1');
+            const ns2 = document.getElementById('ns2');
+            const ew1 = document.getElementById('ew1');
+            const ew2 = document.getElementById('ew2');
+            
+            // Reset
+            [ns1, ns2, ew1, ew2].forEach(el => {
+                el.style.backgroundColor = '#333';
+                el.style.boxShadow = 'none';
+            });
+            
+            document.getElementById('current-state-text').innerText = `State: ${state}`;
+
+            const setGreen = (el) => { el.style.backgroundColor = '#0f0'; el.style.boxShadow = '0 0 15px #0f0'; };
+            const setYellow = (el) => { el.style.backgroundColor = '#ff0'; el.style.boxShadow = '0 0 15px #ff0'; };
+            const setRed = (el) => { el.style.backgroundColor = '#f00'; el.style.boxShadow = '0 0 15px #f00'; };
+
+            if (state === 'ALL_RED') {
+                [ns1, ns2, ew1, ew2].forEach(setRed);
+            } else if (state === 'NS_GREEN') {
+                [ns1, ns2].forEach(setGreen);
+                [ew1, ew2].forEach(setRed);
+            } else if (state === 'NS_YELLOW') {
+                [ns1, ns2].forEach(setYellow);
+                [ew1, ew2].forEach(setRed);
+            } else if (state === 'EW_GREEN') {
+                [ns1, ns2].forEach(setRed);
+                [ew1, ew2].forEach(setGreen);
+            } else if (state === 'EW_YELLOW') {
+                [ns1, ns2].forEach(setRed);
+                [ew1, ew2].forEach(setYellow);
+            }
+        }
+
+        async function runSimulation() {
+            const btn = document.getElementById('run-btn');
+            btn.disabled = true;
+            btn.innerText = 'Running...';
+
+            const logCont = document.getElementById('log-container');
+            logCont.innerHTML = '';
+
+            try {
+                const res = await fetch('/run');
+                const data = await res.json();
+
+                if (data.error) {
+                    const div = document.createElement('div');
+                    div.className = 'log-entry log-error';
+                    div.style.whiteSpace = 'pre-wrap';
+                    div.textContent = '\u26a0 ERROR: ' + data.error;
+                    logCont.appendChild(div);
+                    return;
+                }
+
+                // Update engine badge
+                const badge = document.getElementById('engine-badge');
+                if (data.engine === 'iverilog') {
+                    badge.textContent = 'Engine: Icarus Verilog';
+                    badge.className = 'engine-badge engine-iverilog';
+                } else {
+                    badge.textContent = 'Engine: Python FSM';
+                    badge.className = 'engine-badge engine-python';
+                }
+
+                // Update stats
+                document.getElementById('cov-val').innerText = data.coverage;
+                document.getElementById('cov-bar').style.width = data.coverage + '%';
+                document.getElementById('pass-count').innerText = data.assertion_passes;
+                document.getElementById('fail-count').innerText = data.assertion_fails;
+
+                // Playback events with animation
+                for (let i = 0; i < data.events.length; i++) {
+                    const ev = data.events[i];
+                    await new Promise(r => setTimeout(r, 15));
+
+                    const div = document.createElement('div');
+                    div.className = 'log-entry';
+
+                    if (ev.type === 'state') {
+                        div.innerHTML = `[T=${ev.time}ns] <span class="log-state">&#8594; ${ev.state}</span>`;
+                        updateLights(ev.state);
+                    } else if (ev.type === 'pass') {
+                        div.innerHTML = `[T=${ev.time}ns] <span class="log-pass">&#10003; PASS: ${ev.check}</span>`;
+                    } else if (ev.type === 'fail') {
+                        div.innerHTML = `[T=${ev.time}ns] <span class="log-error">&#10007; FAIL: ${ev.check}</span>`;
+                    }
+
+                    logCont.appendChild(div);
+                    logCont.scrollTop = logCont.scrollHeight;
+                }
+
+            } catch (err) {
+                const div = document.createElement('div');
+                div.className = 'log-entry log-error';
+                div.textContent = '\u26a0 Network error: could not reach /run endpoint.';
+                logCont.appendChild(div);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '&#9654; Run Simulation';
+            }
+        }
+    </script>
+</body>
+</html>
